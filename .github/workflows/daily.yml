@@ -1,0 +1,101 @@
+name: 2 - Make a video
+
+# Looks every hour whether today's video is due. To make one right now: press "Run workflow".
+on:
+  schedule:
+    - cron: "13 * * * *"
+  workflow_dispatch:
+    inputs:
+      day:
+        description: "Day number to make again. Leave empty for the next story."
+        default: ""
+      only_if_due:
+        description: "Leave this off"
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+jobs:
+  look:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      SARVAM_API_KEY: ${{ secrets.SARVAM_API_KEY }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+      DAY: ${{ inputs.day }}
+      BY_HAND: ${{ (github.event_name == 'workflow_dispatch' && !inputs.only_if_due) && '--by-hand' || '' }}
+    outputs:
+      due: ${{ steps.look.outputs.due }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.ref_name }}
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+      - run: pip install -q -r requirements.txt
+      - name: Is a video due?
+        id: look
+        run: |
+          python -m app due --day "$DAY" $BY_HAND
+
+  make:
+    needs: look
+    if: needs.look.outputs.due == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    env:
+      SARVAM_API_KEY: ${{ secrets.SARVAM_API_KEY }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+      DAY: ${{ inputs.day }}
+      BY_HAND: ${{ (github.event_name == 'workflow_dispatch' && !inputs.only_if_due) && '--by-hand' || '' }}
+    concurrency:
+      group: make
+    steps:
+      # The newest version, because another run may have just finished today's video.
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.ref_name }}
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+      - name: Install tools and Hindi letters
+        run: |
+          pip install -q -r requirements.txt
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg fonts-noto-core >/dev/null
+      - name: Look again
+        id: again
+        run: python -m app due --day "$DAY" $BY_HAND
+      - name: Get back unfinished work
+        if: steps.again.outputs.due == 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: work
+          key: work-${{ steps.again.outputs.work }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: work-${{ steps.again.outputs.work }}-
+      - name: Make the video and send it on Telegram
+        if: steps.again.outputs.due == 'true'
+        run: |
+          WAIT=--wait
+          if [ -n "$BY_HAND" ]; then WAIT=; fi
+          python -m app make --day "$DAY" $WAIT
+      - name: Keep unfinished work for the next try
+        if: (failure() || cancelled()) && steps.again.outputs.due == 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: work
+          key: work-${{ steps.again.outputs.work }}-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: Remember what is done
+        if: always()
+        run: bash .github/save.sh
