@@ -1,0 +1,51 @@
+name: 1 - Check my stories
+
+# Runs by itself every time an Excel file is uploaded.
+on:
+  push:
+    branches: [main]
+    paths: ["*.xlsx"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  actions: write
+
+concurrency:
+  group: check
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.ref_name }}
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+      - name: Install tools
+        run: |
+          pip install -q -r requirements.txt
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg >/dev/null
+      - name: Read the stories and send the result on Telegram
+        env:
+          SARVAM_API_KEY: ${{ secrets.SARVAM_API_KEY }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+        run: python -m app check
+      - name: Remember the setup
+        if: always()
+        run: bash .github/save.sh
+      # GitHub switches the daily timer off after 60 quiet days. A new upload switches it on again.
+      - name: Start the daily timer
+        run: |
+          gh workflow enable daily.yml || true
+          gh workflow run daily.yml -f only_if_due=true
